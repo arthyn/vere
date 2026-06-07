@@ -581,6 +581,16 @@ fn buildBinary(
     urbit.linkLibrary(whereami.artifact("whereami"));
     urbit.linkLibrary(wasm3.artifact("wasm3"));
 
+    //  wisp graphics driver: raylib + macOS windowing frameworks (native only)
+    if (t.os.tag.isDarwin()) {
+        urbit.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/lib" });
+        urbit.linkSystemLibrary("raylib");
+        urbit.linkFramework("Cocoa");
+        urbit.linkFramework("IOKit");
+        urbit.linkFramework("CoreVideo");
+        urbit.linkFramework("OpenGL");
+    }
+
     if (cfg.tracy_enable) {
         urbit.linkLibrary(tracy.?.artifact("tracy"));
         urbit.addIncludePath(tracy.?.path(""));

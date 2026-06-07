@@ -106,6 +106,16 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
 
+    const wasm3 = b.dependency("wasm3", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const softfloat = b.dependency("softfloat", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
     const pace_h = b.addWriteFile("pace.h", blk: {
         var output = std.array_list.Managed(u8).init(b.allocator);
         defer output.deinit();
@@ -141,6 +151,7 @@ pub fn build(b: *std.Build) !void {
     pkg_vere.addIncludePath(b.path(""));
     pkg_vere.addIncludePath(b.path("ivory"));
     pkg_vere.addIncludePath(b.path("ca_bundle"));
+    pkg_vere.addIncludePath(.{ .cwd_relative = "/opt/homebrew/include" });  //  raylib (wisp)
 
     if (t.os.tag == .linux) {
         pkg_vere.linkLibrary(avahi.artifact("dns-sd"));
@@ -161,6 +172,8 @@ pub fn build(b: *std.Build) !void {
     pkg_vere.linkLibrary(pkg_ur.artifact("ur"));
     pkg_vere.linkLibrary(pkg_noun.artifact("noun"));
     pkg_vere.linkLibrary(pkg_past.artifact("past"));
+    pkg_vere.linkLibrary(wasm3.artifact("wasm3"));      //  wisp: wasm3 header + lib
+    pkg_vere.linkLibrary(softfloat.artifact("softfloat"));  //  wasm3.h needs softfloat.h
     pkg_vere.linkLibC();
 
     var files = std.array_list.Managed([]const u8).init(b.allocator);
@@ -233,6 +246,7 @@ const c_source_files = [_][]const u8{
     "io/mesa/pact.c",
     "io/term.c",
     "io/unix.c",
+    "io/wisp.c",
     "ivory/ivory.c",
     "king.c",
     "lord.c",
