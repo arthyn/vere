@@ -3,10 +3,10 @@
 ///  wisp: an in-Vere graphics driver (experiment) — vane-driven.
 ///
 ///  Lifecycle now flows through the %wisp vane (no polling): an agent
-///  %spawns a named wisp running a clay module; the vane gives this driver a
-///  %spawn effect (kick), and the driver opens a window and runs the module.
+///  %casts a named wisp running a clay module; the vane gives this driver a
+///  %cast effect (kick), and the driver opens a window and runs the module.
 ///  The module reads app state via the generic scry import and acts via the
-///  commit import, which routes back through the vane (%soak) to the owning
+///  gist import, which routes back through the vane (%gist) to the owning
 ///  agent. The driver knows no app schema, opens no window unless asked, and
 ///  persists nothing.
 
@@ -33,7 +33,7 @@ typedef struct _u3_wisp {
   uv_timer_t     tim_u;
   c3_o           win_o;         //  window open
   //  current wisp
-  c3_c           nam_c[32];     //  wisp name (routes %soak back to its owner)
+  c3_c           nam_c[32];     //  wisp name (routes %gist back to its owner)
   u3_noun        mod_p;         //  module clay path (spur), or 0
   c3_o           mod_o, try_o, pnd_o;
   c3_y*          byt_y;
@@ -76,6 +76,8 @@ m3ApiRawFunction(_wisp_im_now)     { m3ApiReturnType(float)   m3ApiReturn((float
 m3ApiRawFunction(_wisp_im_mouse_x) { m3ApiReturnType(float)   m3ApiReturn((float)GetMouseX()); }
 m3ApiRawFunction(_wisp_im_mouse_y) { m3ApiReturnType(float)   m3ApiReturn((float)GetMouseY()); }
 m3ApiRawFunction(_wisp_im_click)   { m3ApiReturnType(int32_t) m3ApiReturn(IsMouseButtonPressed(MOUSE_BUTTON_LEFT) ? 1 : 0); }
+m3ApiRawFunction(_wisp_im_screen_w){ m3ApiReturnType(int32_t) m3ApiReturn(GetScreenWidth()); }
+m3ApiRawFunction(_wisp_im_screen_h){ m3ApiReturnType(int32_t) m3ApiReturn(GetScreenHeight()); }
 
 m3ApiRawFunction(_wisp_im_clear)
 {
@@ -91,10 +93,49 @@ m3ApiRawFunction(_wisp_im_circle)
   m3ApiSuccess();
 }
 
-/* commit(data, data_len) : inject the bytes as a %soak to the %wisp vane,
+/* gpu_rect(x, y, w, h, rgba) : filled rounded rectangle. */
+m3ApiRawFunction(_wisp_im_rect)
+{
+  m3ApiGetArg(float, x)  m3ApiGetArg(float, y)  m3ApiGetArg(float, w)
+  m3ApiGetArg(float, h)  m3ApiGetArg(uint32_t, rgba)
+  DrawRectangleRounded((Rectangle){ x, y, w, h }, 0.18f, 8, _wisp_rgba(rgba));
+  m3ApiSuccess();
+}
+
+/* gpu_text(x, y, size, rgba, ptr, len) : draw a label from module memory.
+**   ptr/len point at UTF-8 bytes in the module's linear memory.
+*/
+m3ApiRawFunction(_wisp_im_text)
+{
+  m3ApiGetArg(float,    x)    m3ApiGetArg(float,   y)
+  m3ApiGetArg(int32_t,  size) m3ApiGetArg(uint32_t, rgba)
+  m3ApiGetArg(uint32_t, off)  m3ApiGetArg(int32_t,  len)
+  c3_c buf_c[256];
+  c3_i n_i = (len < 255) ? len : 255;
+  if ( n_i < 0 ) n_i = 0;
+  memcpy(buf_c, (c3_y*)_mem + off, n_i);
+  buf_c[n_i] = 0;
+  DrawText(buf_c, (c3_i)x, (c3_i)y, size, _wisp_rgba(rgba));
+  m3ApiSuccess();
+}
+
+/* text_width(ptr, len, size) -> i32 : measured pixel width, for centering. */
+m3ApiRawFunction(_wisp_im_text_width)
+{
+  m3ApiReturnType(int32_t)
+  m3ApiGetArg(uint32_t, off)  m3ApiGetArg(int32_t, len)  m3ApiGetArg(int32_t, size)
+  c3_c buf_c[256];
+  c3_i n_i = (len < 255) ? len : 255;
+  if ( n_i < 0 ) n_i = 0;
+  memcpy(buf_c, (c3_y*)_mem + off, n_i);
+  buf_c[n_i] = 0;
+  m3ApiReturn(MeasureText(buf_c, size));
+}
+
+/* gist(data, data_len) : inject the bytes as a %gist to the %wisp vane,
 **   which routes them to this wisp's owner agent. The app owns the format.
 */
-m3ApiRawFunction(_wisp_im_commit)
+m3ApiRawFunction(_wisp_im_gist)
 {
   u3_wisp* wis_u = (u3_wisp*)m3_GetUserData(runtime);
   m3ApiGetArg(uint32_t, dt_off)
@@ -103,8 +144,8 @@ m3ApiRawFunction(_wisp_im_commit)
   c3_w dn_w = (dt_len < 0) ? 0 : (c3_w)dt_len;
   u3_noun data = u3i_bytes(dn_w, (c3_y*)_mem + dt_off);
 
-  //  [%soak name data]  -> vane %w
-  u3_noun card = u3nt(u3i_string("soak"), u3i_string(wis_u->nam_c), data);
+  //  [%gist name data]  -> vane %w
+  u3_noun card = u3nt(u3i_string("gist"), u3i_string(wis_u->nam_c), data);
   u3_noun wire = u3nc(u3i_string("wisp"), u3_nul);
   u3_auto_plan(&wis_u->car_u, u3_ovum_init(0, u3i_string("w"), wire, card));
   m3ApiSuccess();
@@ -244,6 +285,241 @@ _wisp_path_poll(u3_wisp* wis_u, _wisp_path* p)
   u3_pier_peek(wis_u->car_u.pir_u, u3nc(u3_nul, u3_nul), u3nc(c3n, onc), p, _wisp_path_cb);
 }
 
+//  --- %ui-v0 profile: command-buffer drawing + input -------------------
+//
+//  The module builds a little-endian command buffer in its own memory and
+//  submits it once per frame via draw(ptr,len). The host decodes it here and
+//  issues raylib calls. Query/input imports stay individual (they return
+//  values). See ~/Notes/depths/urbit/wisp/08-ui-abi.md for the spec.
+//  (Single-wisp v0: draws straight to the window; compositor/layers later.)
+
+enum {
+  WUI_CLEAR = 0, WUI_RECT = 1, WUI_RRECT = 2, WUI_BORDER = 3, WUI_LINE = 4,
+  WUI_CIRCLE = 5, WUI_TEXT = 6, WUI_IMAGE = 7,
+  WUI_CLIP_PUSH = 8, WUI_CLIP_POP = 9, WUI_OFFSET_PUSH = 10, WUI_OFFSET_POP = 11
+};
+
+static float _wui_fin(float x) {                 //  sanitize NaN/Inf -> 0
+  return (x == x && x < 1e30f && x > -1e30f) ? x : 0.0f;
+}
+static c3_w _wui_u32(const c3_y* b) {
+  return (c3_w)b[0] | ((c3_w)b[1] << 8) | ((c3_w)b[2] << 16) | ((c3_w)b[3] << 24);
+}
+static float _wui_f32(const c3_y* b) {
+  union { c3_w u; float f; } v; v.u = _wui_u32(b); return _wui_fin(v.f);
+}
+static Rectangle _wui_isect(Rectangle a, Rectangle b) {
+  float x1 = a.x > b.x ? a.x : b.x,  y1 = a.y > b.y ? a.y : b.y;
+  float ax = a.x + a.width,  ay = a.y + a.height,  bx = b.x + b.width,  by = b.y + b.height;
+  float x2 = ax < bx ? ax : bx,  y2 = ay < by ? ay : by;
+  return (Rectangle){ x1, y1, x2 > x1 ? x2 - x1 : 0, y2 > y1 ? y2 - y1 : 0 };
+}
+
+/* _wui_decode(): walk the command buffer and draw it. `b` points at the
+**   buffer (already bounds-checked so [0,len) is valid module memory).
+*/
+static void
+_wui_decode(const c3_y* b, c3_w len)
+{
+  float    ofs[16][2]; c3_w od = 0;  float ox = 0, oy = 0;   //  offset stack
+  Rectangle clp[16];   c3_w cd = 0;                          //  clip stack
+  c3_w pos = 0, guard = 0;
+
+  while ( (pos + 4 <= len) && (guard++ < 1000000) ) {
+    const c3_y* p = b + pos;
+    c3_w op = _wui_u32(p);
+    switch ( op ) {
+      case WUI_CLEAR: {
+        if ( pos + 8 > len ) goto done;
+        ClearBackground(_wisp_rgba(_wui_u32(p + 4)));
+        pos += 8;
+      } break;
+      case WUI_RECT: {
+        if ( pos + 24 > len ) goto done;
+        DrawRectangleRec((Rectangle){ _wui_f32(p+4)+ox, _wui_f32(p+8)+oy, _wui_f32(p+12), _wui_f32(p+16) },
+                         _wisp_rgba(_wui_u32(p+20)));
+        pos += 24;
+      } break;
+      case WUI_RRECT: {
+        if ( pos + 28 > len ) goto done;
+        float w = _wui_f32(p+12), h = _wui_f32(p+16), r = _wui_f32(p+20);
+        float m = (w < h ? w : h), rn = (m > 0) ? (2.0f * r / m) : 0;  if ( rn > 1 ) rn = 1;
+        DrawRectangleRounded((Rectangle){ _wui_f32(p+4)+ox, _wui_f32(p+8)+oy, w, h }, rn, 8,
+                             _wisp_rgba(_wui_u32(p+24)));
+        pos += 28;
+      } break;
+      case WUI_BORDER: {                            //  v0.1: square outline (radius TODO)
+        if ( pos + 32 > len ) goto done;
+        DrawRectangleLinesEx((Rectangle){ _wui_f32(p+4)+ox, _wui_f32(p+8)+oy, _wui_f32(p+12), _wui_f32(p+16) },
+                             _wui_f32(p+24), _wisp_rgba(_wui_u32(p+28)));
+        pos += 32;
+      } break;
+      case WUI_LINE: {
+        if ( pos + 28 > len ) goto done;
+        DrawLineEx((Vector2){ _wui_f32(p+4)+ox, _wui_f32(p+8)+oy },
+                   (Vector2){ _wui_f32(p+12)+ox, _wui_f32(p+16)+oy },
+                   _wui_f32(p+20), _wisp_rgba(_wui_u32(p+24)));
+        pos += 28;
+      } break;
+      case WUI_CIRCLE: {
+        if ( pos + 20 > len ) goto done;
+        DrawCircleV((Vector2){ _wui_f32(p+4)+ox, _wui_f32(p+8)+oy }, _wui_f32(p+12),
+                    _wisp_rgba(_wui_u32(p+16)));
+        pos += 20;
+      } break;
+      case WUI_TEXT: {
+        if ( pos + 24 > len ) goto done;
+        c3_w tl = _wui_u32(p + 20);            //  len @ 20 (size @ 12, rgba @ 16)
+        c3_w adv = 24 + ((tl + 3) & ~3u);
+        if ( (pos + adv > len) || (tl > 4096) ) goto done;
+        c3_c txt[4097];
+        memcpy(txt, p + 24, tl); txt[tl] = 0;
+        DrawText(txt, (c3_i)(_wui_f32(p+4)+ox), (c3_i)(_wui_f32(p+8)+oy),
+                 (c3_i)_wui_u32(p+12), _wisp_rgba(_wui_u32(p+12+4)));
+        pos += adv;
+      } break;
+      case WUI_IMAGE: {                             //  v0.1: stub (img_* not yet implemented)
+        if ( pos + 28 > len ) goto done;
+        pos += 28;
+      } break;
+      case WUI_CLIP_PUSH: {
+        if ( pos + 20 > len ) goto done;
+        Rectangle r = { _wui_f32(p+4)+ox, _wui_f32(p+8)+oy, _wui_f32(p+12), _wui_f32(p+16) };
+        if ( cd > 0 ) r = _wui_isect(r, clp[cd-1]);
+        if ( cd < 16 ) {
+          clp[cd++] = r;
+          BeginScissorMode((c3_i)r.x, (c3_i)r.y, (c3_i)r.width, (c3_i)r.height);
+        }
+        pos += 20;
+      } break;
+      case WUI_CLIP_POP: {
+        if ( cd > 0 ) {
+          cd--;
+          if ( cd > 0 ) BeginScissorMode((c3_i)clp[cd-1].x, (c3_i)clp[cd-1].y,
+                                         (c3_i)clp[cd-1].width, (c3_i)clp[cd-1].height);
+          else EndScissorMode();
+        }
+        pos += 4;
+      } break;
+      case WUI_OFFSET_PUSH: {
+        if ( pos + 12 > len ) goto done;
+        if ( od < 16 ) { ofs[od][0] = ox; ofs[od][1] = oy; od++; }
+        ox += _wui_f32(p+4); oy += _wui_f32(p+8);
+        pos += 12;
+      } break;
+      case WUI_OFFSET_POP: {
+        if ( od > 0 ) { od--; ox = ofs[od][0]; oy = ofs[od][1]; }
+        pos += 4;
+      } break;
+      default: goto done;                           //  unknown opcode: stop
+    }
+  }
+done:
+  if ( cd > 0 ) EndScissorMode();                   //  never leak scissor into next frame
+}
+
+/* draw(ptr, len) : submit + replay this frame's command buffer. */
+m3ApiRawFunction(_wisp_im_draw)
+{
+  m3ApiGetArg(uint32_t, off)
+  m3ApiGetArg(int32_t,  len)
+  c3_w msz = 0; m3_GetMemory(runtime, &msz, 0);
+  c3_w l = (len < 0) ? 0 : (c3_w)len;
+  if ( off >= msz ) m3ApiSuccess();
+  if ( off + l > msz ) l = msz - off;
+  _wui_decode((c3_y*)_mem + off, l);
+  m3ApiSuccess();
+}
+
+//  input + query imports
+
+m3ApiRawFunction(_wisp_im_pointer_x){ m3ApiReturnType(float)   m3ApiReturn((float)GetMouseX()); }
+m3ApiRawFunction(_wisp_im_pointer_y){ m3ApiReturnType(float)   m3ApiReturn((float)GetMouseY()); }
+m3ApiRawFunction(_wisp_im_wheel)    { m3ApiReturnType(float)   m3ApiReturn(GetMouseWheelMove()); }
+m3ApiRawFunction(_wisp_im_scale)    { m3ApiReturnType(float)   m3ApiReturn(GetWindowScaleDPI().x); }
+
+m3ApiRawFunction(_wisp_im_ptr_down)
+{ m3ApiReturnType(int32_t) m3ApiGetArg(int32_t,b) m3ApiReturn(IsMouseButtonDown(b)?1:0); }
+m3ApiRawFunction(_wisp_im_ptr_pressed)
+{ m3ApiReturnType(int32_t) m3ApiGetArg(int32_t,b) m3ApiReturn(IsMouseButtonPressed(b)?1:0); }
+m3ApiRawFunction(_wisp_im_ptr_released)
+{ m3ApiReturnType(int32_t) m3ApiGetArg(int32_t,b) m3ApiReturn(IsMouseButtonReleased(b)?1:0); }
+
+static void _wui_keys(c3_i code, c3_i* k1, c3_i* k2) {
+  *k1 = -1; *k2 = -1;
+  switch ( code ) {
+    case 1:  *k1 = KEY_ENTER;     break;  case 2:  *k1 = KEY_BACKSPACE; break;
+    case 3:  *k1 = KEY_DELETE;    break;  case 4:  *k1 = KEY_TAB;       break;
+    case 5:  *k1 = KEY_ESCAPE;    break;  case 6:  *k1 = KEY_LEFT;      break;
+    case 7:  *k1 = KEY_RIGHT;     break;  case 8:  *k1 = KEY_UP;        break;
+    case 9:  *k1 = KEY_DOWN;      break;  case 10: *k1 = KEY_HOME;      break;
+    case 11: *k1 = KEY_END;       break;  case 12: *k1 = KEY_PAGE_UP;   break;
+    case 13: *k1 = KEY_PAGE_DOWN; break;
+    case 20: *k1 = KEY_LEFT_SHIFT;   *k2 = KEY_RIGHT_SHIFT;   break;
+    case 21: *k1 = KEY_LEFT_CONTROL; *k2 = KEY_RIGHT_CONTROL; break;
+    case 22: *k1 = KEY_LEFT_ALT;     *k2 = KEY_RIGHT_ALT;     break;
+    case 23: *k1 = KEY_LEFT_SUPER;   *k2 = KEY_RIGHT_SUPER;   break;
+  }
+}
+m3ApiRawFunction(_wisp_im_key_down)
+{
+  m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, code)
+  c3_i k1, k2; _wui_keys(code, &k1, &k2);
+  m3ApiReturn(((k1 >= 0 && IsKeyDown(k1)) || (k2 >= 0 && IsKeyDown(k2))) ? 1 : 0);
+}
+m3ApiRawFunction(_wisp_im_key_pressed)
+{
+  m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, code)
+  c3_i k1, k2; _wui_keys(code, &k1, &k2);
+  m3ApiReturn(((k1 >= 0 && IsKeyPressed(k1)) || (k2 >= 0 && IsKeyPressed(k2))) ? 1 : 0);
+}
+
+m3ApiRawFunction(_wisp_im_measure)
+{
+  m3ApiReturnType(float)
+  m3ApiGetArg(uint32_t, off)  m3ApiGetArg(int32_t, len)  m3ApiGetArg(int32_t, size)
+  c3_w msz = 0; m3_GetMemory(runtime, &msz, 0);
+  c3_i n = (len < 511) ? len : 511;  if ( n < 0 ) n = 0;
+  if ( (off >= msz) || (off + (c3_w)n > msz) ) m3ApiReturn(0.0f);
+  c3_c buf[512];
+  memcpy(buf, (c3_y*)_mem + off, n); buf[n] = 0;
+  m3ApiReturn((float)MeasureText(buf, size));
+}
+
+static c3_i _wui_utf8(c3_i cp, c3_y* o) {
+  if ( cp < 0x80 )    { o[0] = cp; return 1; }
+  if ( cp < 0x800 )   { o[0] = 0xC0|(cp>>6);  o[1] = 0x80|(cp&0x3F); return 2; }
+  if ( cp < 0x10000 ) { o[0] = 0xE0|(cp>>12); o[1] = 0x80|((cp>>6)&0x3F); o[2] = 0x80|(cp&0x3F); return 3; }
+  o[0]=0xF0|(cp>>18); o[1]=0x80|((cp>>12)&0x3F); o[2]=0x80|((cp>>6)&0x3F); o[3]=0x80|(cp&0x3F); return 4;
+}
+m3ApiRawFunction(_wisp_im_chars)
+{
+  m3ApiReturnType(int32_t)
+  m3ApiGetArg(uint32_t, off)  m3ApiGetArg(int32_t, cap)
+  c3_w msz = 0; m3_GetMemory(runtime, &msz, 0);
+  if ( off >= msz ) m3ApiReturn(0);
+  c3_w room = msz - off;  if ( (cap >= 0) && ((c3_w)cap < room) ) room = (c3_w)cap;
+  c3_y* out = (c3_y*)_mem + off;
+  c3_w n = 0;
+  for ( ;; ) {
+    c3_i cp = GetCharPressed();
+    if ( !cp ) break;
+    c3_y tmp[4]; c3_i k = _wui_utf8(cp, tmp);
+    if ( n + (c3_w)k > room ) break;
+    for ( c3_i i = 0; i < k; i++ ) out[n+i] = tmp[i];
+    n += k;
+  }
+  m3ApiReturn((int32_t)n);
+}
+
+//  resource imports (textures) — STUBBED in v0.1; img_* + WUI_IMAGE TODO.
+m3ApiRawFunction(_wisp_im_img_load)
+{ m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t,o) m3ApiGetArg(int32_t,l) m3ApiReturn(-1); }
+m3ApiRawFunction(_wisp_im_img_info)
+{ m3ApiReturnType(int32_t) m3ApiGetArg(int32_t,h) m3ApiGetArg(uint32_t,o) m3ApiReturn(0); }
+m3ApiRawFunction(_wisp_im_img_free)
+{ m3ApiGetArg(int32_t,h) m3ApiSuccess(); }
+
 //  --- module loading + lifecycle ---------------------------------------
 
 static void
@@ -260,13 +536,34 @@ _wisp_instantiate(u3_wisp* wis_u, c3_y* byt_y, c3_w len_w)
   m3_LinkRawFunction(mod_u, "wisp", "now",        "f()",      &_wisp_im_now);
   m3_LinkRawFunction(mod_u, "wisp", "gpu_clear",  "v(i)",     &_wisp_im_clear);
   m3_LinkRawFunction(mod_u, "wisp", "gpu_circle", "v(fffi)",  &_wisp_im_circle);
+  m3_LinkRawFunction(mod_u, "wisp", "gpu_rect",   "v(ffffi)", &_wisp_im_rect);
+  m3_LinkRawFunction(mod_u, "wisp", "gpu_text",   "v(ffiiii)",&_wisp_im_text);
+  m3_LinkRawFunction(mod_u, "wisp", "text_width", "i(iii)",   &_wisp_im_text_width);
   m3_LinkRawFunction(mod_u, "wisp", "scry",       "i(iiii)",  &_wisp_im_scry);
   m3_LinkRawFunction(mod_u, "wisp", "mouse_x",    "f()",      &_wisp_im_mouse_x);
   m3_LinkRawFunction(mod_u, "wisp", "mouse_y",    "f()",      &_wisp_im_mouse_y);
   m3_LinkRawFunction(mod_u, "wisp", "click",      "i()",      &_wisp_im_click);
-  m3_LinkRawFunction(mod_u, "wisp", "commit",     "v(ii)",    &_wisp_im_commit);
+  m3_LinkRawFunction(mod_u, "wisp", "screen_w",   "i()",      &_wisp_im_screen_w);
+  m3_LinkRawFunction(mod_u, "wisp", "screen_h",   "i()",      &_wisp_im_screen_h);
+  m3_LinkRawFunction(mod_u, "wisp", "gist",       "v(ii)",    &_wisp_im_gist);
   m3_LinkRawFunction(mod_u, "wisp", "feed",       "i(ii)",    &_wisp_im_feed);
   m3_LinkRawFunction(mod_u, "wisp", "tick_in",    "v(i)",     &_wisp_im_tick_in);
+  //  %ui-v0 profile
+  m3_LinkRawFunction(mod_u, "wisp", "draw",            "v(ii)",   &_wisp_im_draw);
+  m3_LinkRawFunction(mod_u, "wisp", "pointer_x",       "f()",     &_wisp_im_pointer_x);
+  m3_LinkRawFunction(mod_u, "wisp", "pointer_y",       "f()",     &_wisp_im_pointer_y);
+  m3_LinkRawFunction(mod_u, "wisp", "pointer_down",    "i(i)",    &_wisp_im_ptr_down);
+  m3_LinkRawFunction(mod_u, "wisp", "pointer_pressed", "i(i)",    &_wisp_im_ptr_pressed);
+  m3_LinkRawFunction(mod_u, "wisp", "pointer_released","i(i)",    &_wisp_im_ptr_released);
+  m3_LinkRawFunction(mod_u, "wisp", "wheel",           "f()",     &_wisp_im_wheel);
+  m3_LinkRawFunction(mod_u, "wisp", "scale",           "f()",     &_wisp_im_scale);
+  m3_LinkRawFunction(mod_u, "wisp", "chars",           "i(ii)",   &_wisp_im_chars);
+  m3_LinkRawFunction(mod_u, "wisp", "key_down",        "i(i)",    &_wisp_im_key_down);
+  m3_LinkRawFunction(mod_u, "wisp", "key_pressed",     "i(i)",    &_wisp_im_key_pressed);
+  m3_LinkRawFunction(mod_u, "wisp", "measure",         "f(iii)",  &_wisp_im_measure);
+  m3_LinkRawFunction(mod_u, "wisp", "img_load",        "i(ii)",   &_wisp_im_img_load);
+  m3_LinkRawFunction(mod_u, "wisp", "img_info",        "i(ii)",   &_wisp_im_img_info);
+  m3_LinkRawFunction(mod_u, "wisp", "img_free",        "v(i)",    &_wisp_im_img_free);
   if ( (err = m3_FindFunction(&wis_u->frm_u, wis_u->rt_u, "frame")) ) { u3l_log("wisp: no frame: %s", err); return; }
   wis_u->mod_o = c3y;
   u3l_log("wisp: '%s' running (%u bytes)", wis_u->nam_c, len_w);
@@ -419,11 +716,11 @@ _wisp_io_talk(u3_auto* car_u)
 
   uv_timer_init(u3L, &wis_u->tim_u);
   wis_u->tim_u.data = wis_u;
-  //  the timer is armed on %spawn (and re-armed by the module's tick_in)
+  //  the timer is armed on %cast (and re-armed by the module's tick_in)
   car_u->liv_o = c3y;
 }
 
-/* _wisp_io_kick(): handle %spawn / %kill effects from the %wisp vane.
+/* _wisp_io_kick(): handle %cast / %kill effects from the %wisp vane.
 */
 static c3_o
 _wisp_io_kick(u3_auto* car_u, u3_noun wir, u3_noun cad)
@@ -437,7 +734,7 @@ _wisp_io_kick(u3_auto* car_u, u3_noun wir, u3_noun cad)
   {
     ret_o = c3y;                                //  consume anything on our wire
     if ( c3y == u3r_cell(cad, &tag, &tmp) ) {
-      if ( c3y == u3r_sing(tag, u3i_string("spawn")) ) {
+      if ( c3y == u3r_sing(tag, u3i_string("cast")) ) {
         u3_noun nam, mod;
         if ( c3y == u3r_cell(tmp, &nam, &mod) ) _wisp_spawn(wis_u, nam, mod);
       }
